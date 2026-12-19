@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SCHEMA // 四六级 & 雅思抽象图式记忆工坊</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <input id="ghostTyper" class="ghost-typer" type="text" lang="en" inputmode="latin" autocomplete="off" autocapitalize="off" spellcheck="false" aria-hidden="true" />
+
+  <header class="topbar">
+    <div class="top-left">
+      <div class="brand">
+        <div class="brand-mark">◈</div>
+        <div class="brand-title">SCHEMA 抽象记忆</div>
+      </div>
+
+      <nav class="nav-tabs">
+        <button class="nav-tab active" data-view="arena">✦ 训练舱</button>
+        <button class="nav-tab" data-view="matrix">◈ 16图式&曲线</button>
+        <button class="nav-tab" data-view="explore">⌕ 词库检索</button>
+      </nav>
+
+      <button id="helpOpenBtn" class="help-btn">? 怎么用</button>
+    </div>
+
+    <div class="top-controls">
+      <select id="deckSelect" class="deck-select" title="切换目标词库（进度全库互通）">
+        <option value="CORE">🔥 三考高频核心 (6201)</option>
+        <option value="IELTS">🌍 雅思全量 (10093)</option>
+        <option value="CET4">📘 四级全量 (4544)</option>
+        <option value="CET6">📙 六级进阶 (3991)</option>
+        <option value="ALL">🌌 全库合集 (10554)</option>
+        <option value="STARRED">★ 星标重点词本</option>
+      </select>
+
+      <div class="energy-pills" title="状态感知弹性曲线">
+        <button class="energy-btn" data-mode="flow">⚡冲刺</button>
+        <button class="energy-btn active" data-mode="balanced">⚖️均衡</button>
+        <button class="energy-btn" data-mode="mercy">🌙保底</button>
+      </div>
+
+      <div class="audio-bar" title="奇趣联觉混音器：反馈强且不暂停后台音乐">
+        <button id="sfxToggleBtn" class="icon-btn" title="开关音效">🔔</button>
+        <button id="sfxStyleBtn" class="icon-btn" title="点击试音 & 切换打字奇趣音色（🎲百变盲盒 / 🫧气泡啵啵 / 👾电玩故障 / 🪵赛博木鱼）" style="font-size:11.5px;gap:2px;color:#7dd3fc;font-weight:700;">🎲百变</button>
+        <input id="volSlider" type="range" min="0" max="100" value="75" class="vol-slider" />
+        <button id="ttsAutoBtn" class="icon-btn" title="自动单词朗读开关">🗣️</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    <div id="modeToast" class="mode-toast">
+      <span id="modeToastText">检测到提取阻力变化</span>
+      <div style="display:flex;gap:6px;">
+        <button id="modeToastAccept" class="mini-btn primary">一键切换</button>
+        <button id="modeToastDismiss" class="mini-btn">忽略</button>
+      </div>
+    </div>
+
+    <!-- VIEW 1: ZERO-SCROLL COMPACT FLOW ARENA -->
+    <section id="view-arena" class="view-section active">
+      <div class="telemetry-strip">
+        <span class="tele-chip">连击 <strong id="comboVal">×0</strong> <span id="speedTag"></span></span>
+        <span class="tele-chip">待巩固 <strong id="dueVal">0</strong> <button id="smoothQuickBtn" class="mini-btn" style="display:none;padding:1px 6px;">减压分摊</button></span>
+        <span class="tele-chip">今日(新/总) <strong id="todayVal">0 / 0</strong></span>
+        <span class="tele-chip">已点亮 <strong id="litVal">0</strong></span>
+        <span class="tele-chip">记忆保留率 <strong id="retVal">100%</strong></span>
+      </div>
+
+      <div id="arenaCard" class="arena-card">
+        <div class="card-header">
+          <div id="badgeGroup" class="badge-group"></div>
+          <div class="card-tools">
+            <button id="hintBtn" class="tool-chip" title="无剧透点亮空间几何图式与词根骨架（快捷键 0 或 , 逗号）">◈ 提示 <kbd>0</kbd></button>
+            <button id="speakBtn" class="tool-chip" title="轻声发音（快捷键 ; 分号）">🔊 发音 <kbd>;</kbd></button>
+            <button id="starBtn" class="tool-chip" title="收藏至星标词本（快捷键 / 斜杠）">☆ 星标 <kbd>/</kbd></button>
+          </div>
+        </div>
+
+        <!-- Two-Column Single-Screen Workspace -->
+        <div class="arena-workspace">
+          <!-- LEFT COLUMN: Red-Tracing Word + Morphemes + Core Meaning -->
+          <div class="left-pane">
+            <div id="wordTraceBox" class="word-trace-box" title="点击此处后直接敲键盘字母 a-z 即可逐字点亮跟打">
+              <div id="wordDisplay" class="word-display">Loading...</div>
+              <div class="phonetics-row">
+                <div id="phoneticsText"></div>
+                <div id="traceStatus" class="trace-status">▸ 直接敲字母点亮跟打（敲完自动揭晓）</div>
+              </div>
+              <div id="imeWarn" class="ime-warn">💡 检测到中文输入法：已为你自动转换物理按键跟打，切至英文输入法体验更佳</div>
+            </div>
+
+            <div id="skeletonHint" class="skeleton-hint" style="display:none;"></div>
+
+            <div id="leftMeaningCard" class="meaning-card" style="display:none;">
+              <div id="cnMeaning" class="cn-meaning-banner"></div>
+              <div id="enEssence" class="en-essence"></div>
+              <div id="formulaBar" class="formula-bar"></div>
+            </div>
+          </div>
+
+          <!-- RIGHT COLUMN: Dynamic Geometric Schema + Meta-Sense & Context -->
+          <div class="right-pane">
+            <div id="schemaBox" class="schema-box masked" title="点击或按数字 0 键点亮空间几何图式">
+              <div id="schemaSvgWrap" class="schema-svg-holder"></div>
+              <div class="schema-meta">
+                <div id="schemaCaption" class="schema-caption"></div>
+                <div class="schema-sub">空间动力学锚点（按 <kbd>0</kbd> 预先点亮推导词义）</div>
+              </div>
+            </div>
+
+            <!-- Shown before reveal on standard cards -->
+            <div id="unrevealedGuide" class="unrevealed-guide">
+              <div style="font-weight:600;color:#cbd5e1;">🧠 抽象提取三步法</div>
+              <div>① 看左侧浅灰底字直接<strong>敲字母点亮跟打</strong>（或按 <kbd>0</kbd> 看几何图式自己推词义）</div>
+              <div>② 敲完单词或按 <kbd>Space</kbd> 展开元语义贯通模型</div>
+              <div>③ 按 <kbd>1</kbd>~<kbd>4</kbd>（或再按 <kbd>Space</kbd>）秒切下一词</div>
+            </div>
+
+            <!-- Shown before reveal on Blitz 4-choice cards -->
+            <div id="blitzZone" style="display:none;">
+              <div style="font-size:12px;color:#34d399;font-weight:700;margin-bottom:5px;">
+                ⚡ 闪电图式快选：按 <kbd>1</kbd>~<kbd>4</kbd> 秒选核心词义
+              </div>
+              <div id="blitzGrid" class="blitz-grid"></div>
+            </div>
+
+            <!-- Shown upon reveal -->
+            <div id="rightBlueprint" style="display:none;flex-direction:column;gap:7px;flex:1;">
+              <div class="info-card">
+                <div class="info-title">◈ 核心元语义贯通（一图打通多义）</div>
+                <div id="metaSenseText" class="info-text"></div>
+              </div>
+              <div class="info-card">
+                <div class="info-title">✦ 跨界隐喻 & 锚点</div>
+                <div id="metaphorText" class="info-text"></div>
+              </div>
+              <div id="extraContextBox" class="info-card" style="display:none;"></div>
+              <div class="note-box">
+                <input id="customNoteInput" class="note-input" type="text" placeholder="✍️ 输入个人专属抽象画面笔记（回车保存）..." />
+                <button id="saveNoteBtn" class="tool-chip">保存</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pinned Bottom Action Dock (Never overflows viewport!) -->
+        <div class="action-dock">
+          <button id="revealBtn" class="reveal-btn">
+            <span>展开抽象元语义与空间图式</span> <kbd>Space</kbd>
+          </button>
+
+          <div id="ratingGrid" class="rating-grid" style="display:none;">
+            <button class="rate-btn" data-rate="1">
+              <span class="rate-top"><kbd>1</kbd> <span style="color:var(--again-color)">断片</span></span>
+              <span class="rate-ivl" id="ivl-1">2m</span>
+            </button>
+            <button class="rate-btn" data-rate="2">
+              <span class="rate-top"><kbd>2</kbd> <span style="color:var(--hard-color)">模糊</span></span>
+              <span class="rate-ivl" id="ivl-2">10m</span>
+            </button>
+            <button class="rate-btn" data-rate="3">
+              <span class="rate-top"><kbd>3</kbd> <span style="color:var(--good-color)">锚定</span> <kbd>Space</kbd></span>
+              <span class="rate-ivl" id="ivl-3">3d</span>
+            </button>
+            <button class="rate-btn" data-rate="4">
+              <span class="rate-top"><kbd>4</kbd> <span style="color:var(--easy-color)">秒杀</span></span>
+              <span class="rate-ivl" id="ivl-4">10d</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: 16 SCHEMAS MATRIX & FSRS CURVE -->
+    <section id="view-matrix" class="view-section scroll-view">
+      <div class="section-card">
+        <div class="section-head">
+          <div>
+            <h2 style="font-size:15.5px;">🌙 弹性记忆护航 & 14天脉冲热力图</h2>
+            <p style="font-size:12px;color:var(--text-secondary);">FSRS-4.5 科学遗忘曲线；复习积压过多时可一键分摊至未来 5 天。</p>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <label style="font-size:12px;color:var(--text-secondary);">
+              每日新词：
+              <input id="dailyLimitInput" type="number" min="5" max="200" step="5" value="25"
+                     style="width:56px;background:#090d16;color:#fff;border:1px solid var(--border-subtle);padding:3px 6px;border-radius:6px;" />
+            </label>
+            <button id="smoothBacklogBtn" class="tool-chip" style="color:#d8b4fe;border-color:rgba(192,132,252,0.4);">
+              🌙 一键平滑积压
+            </button>
+          </div>
+        </div>
+        <div id="heatmapRow" class="heatmap-row"></div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-head">
+          <h2 style="font-size:15.5px;">◈ 16 认知几何空间图式星图（点击图式可聚合对比同类单词）</h2>
+        </div>
+        <div id="schemaMatrixGrid" class="schema-matrix-grid"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: TOPOLOGY EXPLORER -->
+    <section id="view-explore" class="view-section scroll-view">
+      <div class="section-card">
+        <div class="section-head">
+          <h2 style="font-size:15.5px;">⌕ 四六级 + 雅思 10,554 词源拓扑检索</h2>
+          <button id="clearFilterBtn" class="mini-btn">重置筛选</button>
+        </div>
+        <div class="search-bar">
+          <input id="exploreSearchInput" class="search-input" type="text" placeholder="输入英文、中文、或词根（如 tract / press / spect）检索..." />
+          <select id="exploreSchemaFilter" class="deck-select">
+            <option value="">全部 16 类空间图式</option>
+          </select>
+        </div>
+        <div id="exploreList" class="explore-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Word Detail Modal -->
+  <div id="wordModal" class="modal-backdrop">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <div id="modalWordTitle" style="font-size:22px;font-weight:800;"></div>
+        <button id="closeModalBtn" class="mini-btn">关闭 <kbd>Esc</kbd></button>
+      </div>
+      <div id="modalBodyContent"></div>
+    </div>
+  </div>
+
+  <!-- How-To Guide Modal -->
+  <div id="helpModal" class="modal-backdrop">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <div style="font-size:18px;font-weight:800;color:#fde047;">💡 30 秒上手指南：怎么用这套抽象记忆工坊？</div>
+        <button id="closeHelpBtn" class="mini-btn">我知道了 <kbd>Esc</kbd></button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;font-size:13px;color:#cbd5e1;line-height:1.6;">
+        <div class="info-card">
+          <div class="info-title">1️⃣ 怎么打字点亮跟打？（解决走神、激活手感）</div>
+          <div>不需要点任何输入框！只要鼠标点一下网页空白处或单词框激活窗口，<strong>直接按键盘上的英文字母键</strong>，左侧浅灰色的单词就会从闪烁光标处逐字<strong>高亮发光点亮</strong>并发出清脆按键声：</div>
+          <div style="margin-top:4px;color:#7dd3fc;">• 展开前敲完一遍单词 → 自动揭晓词义与空间图式；展开后还能继续反复敲词练肌肉记忆！</div>
+        </div>
+        <div class="info-card">
+          <div class="info-title">2️⃣ 怎么用“抽象图式”记单词？（拒绝死记硬背）</div>
+          <div>• 看到不熟的词别急着看中文，先按一下数字 <kbd>0</kbd>（或逗号 <kbd>,</kbd>）：右侧会点亮<strong>动态几何空间图式</strong>（如「破界抽离」「向心收敛」），左侧会浮现<strong>词根物理矢量拆解</strong>，试着自己推导出它的意思！</div>
+          <div>• 按 <kbd>Space</kbd> 展开后，重点看<strong>「核心元语义贯通」</strong>——用一个物理空间动作把几个看似无关的中文释义一次性串起来。</div>
+        </div>
+        <div class="info-card">
+          <div class="info-title">3️⃣ Mac 全程免鼠标极速键位</div>
+          <div>• <kbd>1</kbd> <strong>断片</strong>（2分钟后重现） ｜ <kbd>2</kbd> <strong>模糊</strong>（缩短间隔） ｜ <kbd>3</kbd> 或 <kbd>Space</kbd> <strong>锚定</strong>（数天后复习） ｜ <kbd>4</kbd> <strong>秒杀</strong>（大幅拉长间隔）</div>
+          <div>• 辅助键：<kbd>0</kbd>（或 <kbd>,</kbd>）图式提示 · <kbd>;</kbd> 单词发音 · <kbd>/</kbd> 星标收藏 · 累了点右上角切至 <strong>🌙保底模式</strong> 自动减压。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

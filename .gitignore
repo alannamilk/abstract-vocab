@@ -1,0 +1,10 @@
+# Personal learning progress & SQLite WAL files (never upload personal study records!)
+data/vocab.db
+data/vocab.db-wal
+data/vocab.db-shm
+.raw_cache/
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+.DS_Store
