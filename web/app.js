@@ -211,21 +211,63 @@ function handleTraceLetter(charLower) {
   }
 }
 
-function renderSkeletonMorphemes(card) {
-  const wrap = $("skeletonHint");
-  if (!card.morphemes || card.morphemes.length === 0) {
-    wrap.innerHTML = `<span style="font-size:12px;color:var(--schema-accent);">◈ 空间直觉骨架：【${escapeHtml(card.schema_name)}】 ${escapeHtml(card.schema_symbol)}</span>`;
-    return;
+/**
+ * Highlight target word (and its inflections like -ed, -ing, -s, -es, British/US -se/-ze) inside an English sentence
+ */
+function highlightWordInSentence(sentenceEn, targetWord) {
+  const safeSent = escapeHtml(sentenceEn || "");
+  const cleanTarget = (targetWord || "").trim().replace(/[^a-zA-Z]/g, "");
+  if (cleanTarget.length < 2) return safeSent;
+
+  // Build stem for matching inflections (e.g. paralyse -> paralys -> matches paralysed, paralyses, paralyze, paralyzing!)
+  let stem = cleanTarget.toLowerCase();
+  if (stem.endsWith("se") || stem.endsWith("ze")) {
+    stem = stem.slice(0, -2) + "[sz]";
+  } else if (stem.endsWith("e") && stem.length >= 4) {
+    stem = escapeHtml(stem.slice(0, -1));
+  } else if (stem.endsWith("y") && stem.length >= 4) {
+    stem = escapeHtml(stem.slice(0, -1)) + "(?:y|i)";
+  } else {
+    stem = escapeHtml(stem);
   }
-  wrap.innerHTML = card.morphemes
-    .map(
-      (m) => `
-      <div class="morpheme-chip">
-        <span class="m-part">${escapeHtml(m.part)}</span>
-        <span class="m-gloss">${escapeHtml(m.symbol || "")} ${escapeHtml(m.gloss)}</span>
-      </div>`
-    )
-    .join('<span style="color:var(--text-muted);font-family:var(--font-mono);font-size:11px;">⊗</span>');
+
+  try {
+    const re = new RegExp(`\\b(${stem}[a-zA-Z]{0,5})\\b`, "gi");
+    return safeSent.replace(re, "<mark>$1</mark>");
+  } catch (_) {
+    return safeSent;
+  }
+}
+
+function renderSplitPuzzle(card, showFullConclusion = false) {
+  const blocksEl = $("splitBlocks");
+  const arrowEl = $("splitArrowLine");
+
+  const morphs = card.morphemes && card.morphemes.length > 0
+    ? card.morphemes
+    : [{ part: card.word, role: "root", gloss: card.schema_name }];
+
+  blocksEl.innerHTML = morphs
+    .map((m, idx) => {
+      const roleClass = m.role === "prefix" ? "role-prefix" : m.role === "suffix" ? "role-suffix" : "role-root";
+      const plus = idx < morphs.length - 1 ? `<div class="split-plus">+</div>` : "";
+      return `
+        <div class="split-block ${roleClass}">
+          <div class="sb-part">${escapeHtml(m.part)}</div>
+          <div class="sb-meaning">${escapeHtml(m.gloss)}</div>
+        </div>
+        ${plus}
+      `;
+    })
+    .join("");
+
+  if (showFullConclusion) {
+    // meta_sense now holds the concise 1-line punchy derivation (e.g. "半边身体松脱分开 ➔ 使瘫痪；使麻痹")
+    arrowEl.innerHTML = `💡 ${escapeHtml(card.meta_sense || card.logic_formula)}`;
+    arrowEl.style.display = "block";
+  } else {
+    arrowEl.style.display = "none";
+  }
 }
 
 function showHint(playSound = true) {
@@ -236,7 +278,8 @@ function showHint(playSound = true) {
   }
   state.hintShown = true;
   $("schemaBox").classList.remove("masked");
-  $("skeletonHint").style.display = "flex";
+  renderSplitPuzzle(state.currentCard, false);
+  $("splitPanel").style.display = "block";
   if (playSound) sound.playSchemaReveal(state.currentCard.schema_code);
 }
 
@@ -285,15 +328,16 @@ function renderCard(card) {
 
   $("schemaSvgWrap").innerHTML = renderSchemaSVG(card.schema_code);
   $("schemaCaption").innerHTML = `<span>${escapeHtml(card.schema_symbol)}</span><span>${escapeHtml(card.schema_name)}</span>`;
-  renderSkeletonMorphemes(card);
+  $("schemaSubText").textContent = card.cross_metaphor || "按 0 预先点亮图表与拆词积木";
 
   if (state.energyMode === "mercy") {
     $("schemaBox").classList.remove("masked");
-    $("skeletonHint").style.display = "flex";
+    renderSplitPuzzle(card, false);
+    $("splitPanel").style.display = "block";
     state.hintShown = true;
   } else {
     $("schemaBox").classList.add("masked");
-    $("skeletonHint").style.display = "none";
+    $("splitPanel").style.display = "none";
     state.hesitationTimer = setTimeout(() => {
       if (!state.revealed && !state.hintShown) showHint(false);
     }, 8500);
@@ -336,14 +380,50 @@ function renderCard(card) {
 
 function populateBlueprintDetails(card) {
   $("cnMeaning").textContent = card.cn_summary;
-  $("enEssence").textContent = card.en_def ? `Essence: ${card.en_def}` : "";
-  $("formulaBar").textContent = card.logic_formula;
-  $("metaSenseText").textContent = card.meta_sense;
-  $("metaphorText").textContent = card.cross_metaphor;
+  $("enEssence").textContent = card.en_def || "";
   $("customNoteInput").value = card.custom_note || "";
+
+  renderSplitPuzzle(card, true);
+  $("splitPanel").style.display = "block";
+
+  // Populate highlighted easy-to-understand sentences!
+  const usageList = $("usageList");
+  const sents = card.sentences && card.sentences.length > 0 ? card.sentences.slice(0, 2) : [];
+  if (sents.length > 0) {
+    usageList.innerHTML = sents
+      .map(
+        (s, idx) => `
+        <div class="usage-item">
+          <div class="usage-en">
+            <span>${highlightWordInSentence(s.en, card.word)}</span>
+            <button class="sent-speak-btn" data-sent-idx="${idx}" title="朗读整句">🔊</button>
+          </div>
+          <div class="usage-cn">${escapeHtml(s.cn)}</div>
+        </div>`
+      )
+      .join("");
+    usageList.querySelectorAll(".sent-speak-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const sObj = sents[Number(btn.dataset.sentIdx)];
+        if (sObj && sObj.en) sound.speakWord(sObj.en);
+      });
+    });
+    $("usageCard").style.display = "flex";
+  } else {
+    $("usageCard").style.display = "none";
+  }
 
   const extraBox = $("extraContextBox");
   const pieces = [];
+
+  if (card.phrases && card.phrases.length > 0) {
+    const pStr = card.phrases
+      .slice(0, 3)
+      .map((p) => `<strong>${escapeHtml(p.en)}</strong> <span style="color:var(--text-secondary)">${escapeHtml(p.cn)}</span>`)
+      .join(" &nbsp;·&nbsp; ");
+    pieces.push(`<div style="font-size:12px;">🔗 常用搭配：${pStr}</div>`);
+  }
 
   const rootItems = [];
   (card.siblings || []).slice(0, 4).forEach((s) => {
@@ -359,21 +439,10 @@ function populateBlueprintDetails(card) {
     });
   }
   if (rootItems.length > 0) {
-    const rTitle = card.primary_root ? `同根星系 [${card.primary_root}]` : "派生词族";
-    pieces.push(`<div class="info-title">🌌 ${escapeHtml(rTitle)}</div><div class="constellation-row">${rootItems.join("")}</div>`);
-  }
-
-  if (card.sentences && card.sentences.length > 0) {
-    const s = card.sentences[0];
-    pieces.push(`
-      <div class="sentence-item" style="${pieces.length ? "margin-top:6px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.1);" : ""}">
-        <div>📖 ${escapeHtml(s.en)}</div>
-        <div class="sentence-cn">${escapeHtml(s.cn)}</div>
-      </div>
-    `);
-  } else if (card.phrases && card.phrases.length > 0) {
-    const pStr = card.phrases.slice(0, 2).map((p) => `${escapeHtml(p.en)} (${escapeHtml(p.cn)})`).join(" · ");
-    pieces.push(`<div class="sentence-item" style="margin-top:5px;">🔗 ${pStr}</div>`);
+    const rTitle = card.primary_root ? `同根串联 [${card.primary_root}]` : "同族派生词";
+    pieces.push(
+      `<div style="${pieces.length ? "margin-top:6px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.1);" : ""}"><div class="info-title">🌌 ${escapeHtml(rTitle)}</div><div class="constellation-row">${rootItems.join("")}</div></div>`
+    );
   }
 
   if (pieces.length > 0) {
@@ -393,7 +462,6 @@ function revealCard(silent = false) {
   state.revealed = true;
 
   $("schemaBox").classList.remove("masked");
-  $("skeletonHint").style.display = "flex";
   $("unrevealedGuide").style.display = "none";
   $("blitzZone").style.display = "none";
 
@@ -605,6 +673,17 @@ async function openWordModal(wordId) {
   if (!data.card) return;
   const c = data.card;
   const pal = SCHEMA_PALETTE[c.schema_code] || SCHEMA_PALETTE.ANCHOR;
+  const blocksHtml = (c.morphemes && c.morphemes.length ? c.morphemes : [{ part: c.word, role: "root", gloss: c.schema_name }])
+    .map((m, idx, arr) => {
+      const rc = m.role === "prefix" ? "role-prefix" : m.role === "suffix" ? "role-suffix" : "role-root";
+      return `<div class="split-block ${rc}"><div class="sb-part">${escapeHtml(m.part)}</div><div class="sb-meaning">${escapeHtml(m.gloss)}</div></div>${idx < arr.length - 1 ? '<div class="split-plus">+</div>' : ""}`;
+    })
+    .join("");
+  const sentsHtml = (c.sentences || [])
+    .slice(0, 2)
+    .map((s) => `<div class="usage-item"><div class="usage-en"><span>${highlightWordInSentence(s.en, c.word)}</span></div><div class="usage-cn">${escapeHtml(s.cn)}</div></div>`)
+    .join("");
+
   $("modalWordTitle").innerHTML = `${escapeHtml(c.word)} <span style="font-size:13px;font-weight:400;color:var(--text-secondary);font-family:var(--font-mono);">/${escapeHtml(c.usphone)}/</span>`;
   $("modalBodyContent").innerHTML = `
     <div style="display:grid;grid-template-columns:1fr 150px;gap:12px;align-items:center;margin-bottom:10px;">
@@ -613,19 +692,16 @@ async function openWordModal(wordId) {
         <div style="font-size:12px;color:#93c5fd;font-style:italic;">${escapeHtml(c.en_def)}</div>
       </div>
       <div style="background:#070b14;border:1px solid ${pal.accent}66;border-radius:10px;padding:6px;text-align:center;">
-        <div style="height:68px;">${renderSchemaSVG(c.schema_code)}</div>
+        <div style="height:64px;">${renderSchemaSVG(c.schema_code)}</div>
         <div style="font-size:11.5px;color:${pal.accent};font-weight:700;">${escapeHtml(c.schema_name)}</div>
       </div>
     </div>
-    <div class="formula-bar" style="border-left-color:${pal.accent};margin-bottom:9px;">${escapeHtml(c.logic_formula)}</div>
-    <div class="info-card" style="margin-bottom:8px;">
-      <div class="info-title" style="color:${pal.accent};">◈ 核心元语义模型</div>
-      <div class="info-text">${escapeHtml(c.meta_sense)}</div>
+    <div class="split-panel" style="margin-bottom:10px;">
+      <div class="info-title" style="color:${pal.accent};margin-bottom:6px;">🧩 词汇结构拆分</div>
+      <div class="split-blocks">${blocksHtml}</div>
+      <div class="split-arrow-line">💡 ${escapeHtml(c.meta_sense || c.logic_formula)}</div>
     </div>
-    <div class="info-card">
-      <div class="info-title" style="color:${pal.accent};">✦ 跨界隐喻</div>
-      <div class="info-text">${escapeHtml(c.cross_metaphor)}</div>
-    </div>
+    ${sentsHtml ? `<div class="usage-card"><div class="info-title" style="color:${pal.accent};margin-bottom:0;">💬 实用好懂例句</div>${sentsHtml}</div>` : ""}
   `;
   $("wordModal").classList.add("open");
 }

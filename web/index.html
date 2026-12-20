@@ -81,7 +81,7 @@
 
         <!-- Two-Column Single-Screen Workspace -->
         <div class="arena-workspace">
-          <!-- LEFT COLUMN: Red-Tracing Word + Morphemes + Core Meaning -->
+          <!-- LEFT COLUMN: Word Tracing + Meaning + Puzzle Word Split -->
           <div class="left-pane">
             <div id="wordTraceBox" class="word-trace-box" title="点击此处后直接敲键盘字母 a-z 即可逐字点亮跟打">
               <div id="wordDisplay" class="word-display">Loading...</div>
@@ -92,54 +92,54 @@
               <div id="imeWarn" class="ime-warn">💡 检测到中文输入法：已为你自动转换物理按键跟打，切至英文输入法体验更佳</div>
             </div>
 
-            <div id="skeletonHint" class="skeleton-hint" style="display:none;"></div>
-
             <div id="leftMeaningCard" class="meaning-card" style="display:none;">
               <div id="cnMeaning" class="cn-meaning-banner"></div>
               <div id="enEssence" class="en-essence"></div>
-              <div id="formulaBar" class="formula-bar"></div>
+            </div>
+
+            <!-- Visual Puzzle-Block Word Split (pre-reveal hint shows blocks only; full reveal shows intuition arrow) -->
+            <div id="splitPanel" class="split-panel" style="display:none;">
+              <div class="info-title" style="margin-bottom:6px;">🧩 词汇结构拆分</div>
+              <div id="splitBlocks" class="split-blocks"></div>
+              <div id="splitArrowLine" class="split-arrow-line" style="display:none;"></div>
             </div>
           </div>
 
-          <!-- RIGHT COLUMN: Dynamic Geometric Schema + Meta-Sense & Context -->
+          <!-- RIGHT COLUMN: Dynamic Geometric Chart + Easy Highlighted Sentences + Word Family -->
           <div class="right-pane">
             <div id="schemaBox" class="schema-box masked" title="点击或按数字 0 键点亮空间几何图式">
               <div id="schemaSvgWrap" class="schema-svg-holder"></div>
               <div class="schema-meta">
                 <div id="schemaCaption" class="schema-caption"></div>
-                <div class="schema-sub">空间动力学锚点（按 <kbd>0</kbd> 预先点亮推导词义）</div>
+                <div id="schemaSubText" class="schema-sub">按 <kbd>0</kbd> 预先点亮图表与拆词提示</div>
               </div>
             </div>
 
             <!-- Shown before reveal on standard cards -->
             <div id="unrevealedGuide" class="unrevealed-guide">
-              <div style="font-weight:600;color:#cbd5e1;">🧠 抽象提取三步法</div>
-              <div>① 看左侧浅灰底字直接<strong>敲字母点亮跟打</strong>（或按 <kbd>0</kbd> 看几何图式自己推词义）</div>
-              <div>② 敲完单词或按 <kbd>Space</kbd> 展开元语义贯通模型</div>
+              <div style="font-weight:600;color:#cbd5e1;">⚡ 极简高效三步</div>
+              <div>① 直接<strong>敲字母跟打点亮</strong>（想不起就按 <kbd>0</kbd> 看拆词积木 + 空间图表）</div>
+              <div>② 敲完单词或按 <kbd>Space</kbd> 看秒懂拆词与实用短句</div>
               <div>③ 按 <kbd>1</kbd>~<kbd>4</kbd>（或再按 <kbd>Space</kbd>）秒切下一词</div>
             </div>
 
             <!-- Shown before reveal on Blitz 4-choice cards -->
             <div id="blitzZone" style="display:none;">
               <div style="font-size:12px;color:#34d399;font-weight:700;margin-bottom:5px;">
-                ⚡ 闪电图式快选：按 <kbd>1</kbd>~<kbd>4</kbd> 秒选核心词义
+                ⚡ 闪电快选：按 <kbd>1</kbd>~<kbd>4</kbd> 秒选词义
               </div>
               <div id="blitzGrid" class="blitz-grid"></div>
             </div>
 
-            <!-- Shown upon reveal -->
-            <div id="rightBlueprint" style="display:none;flex-direction:column;gap:7px;flex:1;">
-              <div class="info-card">
-                <div class="info-title">◈ 核心元语义贯通（一图打通多义）</div>
-                <div id="metaSenseText" class="info-text"></div>
-              </div>
-              <div class="info-card">
-                <div class="info-title">✦ 跨界隐喻 & 锚点</div>
-                <div id="metaphorText" class="info-text"></div>
+            <!-- Shown upon reveal: Easy Sentences + Word Family + Note (NO wordy paragraphs!) -->
+            <div id="rightBlueprint" style="display:none;flex-direction:column;gap:8px;flex:1;">
+              <div id="usageCard" class="usage-card">
+                <div class="info-title" style="margin-bottom:0;">💬 实用好懂例句（语境秒懂怎么用）</div>
+                <div id="usageList"></div>
               </div>
               <div id="extraContextBox" class="info-card" style="display:none;"></div>
               <div class="note-box">
-                <input id="customNoteInput" class="note-input" type="text" placeholder="✍️ 输入个人专属抽象画面笔记（回车保存）..." />
+                <input id="customNoteInput" class="note-input" type="text" placeholder="✍️ 补充你自己的拆词口诀或造句（回车保存）..." />
                 <button id="saveNoteBtn" class="tool-chip">保存</button>
               </div>
             </div>
