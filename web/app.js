@@ -378,8 +378,34 @@ function renderCard(card) {
   focusGhostTyper();
 }
 
+/**
+ * Render multi-POS Chinese definitions cleanly into structured badge lines
+ */
+function renderStructuredCn(cnSummary = "") {
+  const raw = String(cnSummary || "").trim();
+  if (!raw) return "";
+  // Split on ' ｜ ' or newline or before POS markers like n. / v. / adj. / adv.
+  const segments = raw
+    .split(/\s*(?:｜|\n)\s*|(?<=[；;。])\s*(?=(?:n|v|vt|vi|adj|a|adv|ad|prep|conj|pron|num|int|aux)\.\s*)/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (segments.length === 0) return escapeHtml(raw);
+
+  return segments
+    .slice(0, 4)
+    .map((seg) => {
+      const m = seg.match(/^([a-zA-Z&\/]{1,6}\.)\s*(.+)$/);
+      if (m) {
+        return `<div class="pos-line"><span class="pos-tag">${escapeHtml(m[1])}</span><span>${escapeHtml(m[2])}</span></div>`;
+      }
+      return `<div class="pos-line"><span>${escapeHtml(seg)}</span></div>`;
+    })
+    .join("");
+}
+
 function populateBlueprintDetails(card) {
-  $("cnMeaning").textContent = card.cn_summary;
+  $("cnMeaning").innerHTML = renderStructuredCn(card.cn_summary);
   $("enEssence").textContent = card.en_def || "";
   $("customNoteInput").value = card.custom_note || "";
 
@@ -688,7 +714,7 @@ async function openWordModal(wordId) {
   $("modalBodyContent").innerHTML = `
     <div style="display:grid;grid-template-columns:1fr 150px;gap:12px;align-items:center;margin-bottom:10px;">
       <div>
-        <div style="font-size:16px;font-weight:700;margin-bottom:4px;">${escapeHtml(c.cn_summary)}</div>
+        <div class="cn-meaning-banner" style="margin-bottom:5px;">${renderStructuredCn(c.cn_summary)}</div>
         <div style="font-size:12px;color:#93c5fd;font-style:italic;">${escapeHtml(c.en_def)}</div>
       </div>
       <div style="background:#070b14;border:1px solid ${pal.accent}66;border-radius:10px;padding:6px;text-align:center;">

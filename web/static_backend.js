@@ -259,7 +259,7 @@ export class StaticVocabBackend {
       .map((s) => ({
         id: s.id,
         word: s.word,
-        cn_summary: s.cn_summary.split("；")[0].slice(0, 26),
+        cn_summary: s.cn_summary.split("｜")[0].split("；")[0].slice(0, 20).trim(),
         schema_code: s.schema_code,
         schema_symbol: s.schema_symbol,
       }));
@@ -272,9 +272,10 @@ export class StaticVocabBackend {
         const p = pool[Math.floor(Math.random() * pool.length)];
         if (!picks.some((k) => k.id === p.id)) picks.push(p);
       }
+      const shortQuizCn = (txt) => txt.split("｜").slice(0, 2).map((p) => p.trim().slice(0, 18)).join(" · ");
       quizOptions = [
-        { id: w.id, cn: w.cn_summary.split("；")[0].slice(0, 32), correct: true },
-        ...picks.map((p) => ({ id: p.id, cn: p.cn_summary.split("；")[0].slice(0, 32), correct: false })),
+        { id: w.id, cn: shortQuizCn(w.cn_summary), correct: true },
+        ...picks.map((p) => ({ id: p.id, cn: shortQuizCn(p.cn_summary), correct: false })),
       ].sort(() => Math.random() - 0.5);
     }
 

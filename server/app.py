@@ -104,7 +104,7 @@ def serialize_word_card(conn: sqlite3.Connection, row: sqlite3.Row, energy_mode:
             {
                 "id": sr["id"],
                 "word": sr["word"],
-                "cn_summary": sr["cn_summary"].split("；")[0][:26],
+                "cn_summary": sr["cn_summary"].split("｜")[0].split("；")[0][:20].strip(),
                 "schema_code": sr["schema_code"],
                 "schema_symbol": sr["schema_symbol"],
             }
@@ -127,13 +127,13 @@ def serialize_word_card(conn: sqlite3.Connection, row: sqlite3.Row, energy_mode:
         quiz_options = [
             {
                 "id": row["id"],
-                "cn": row["cn_summary"].split("；")[0][:32],
+                "cn": " · ".join(p.strip()[:18] for p in row["cn_summary"].split("｜")[:2]),
                 "correct": True,
             }
         ] + [
             {
                 "id": dr["id"],
-                "cn": dr["cn_summary"].split("；")[0][:32],
+                "cn": " · ".join(p.strip()[:18] for p in dr["cn_summary"].split("｜")[:2]),
                 "correct": False,
             }
             for dr in dist_rows
