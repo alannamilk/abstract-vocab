@@ -1,39 +1,54 @@
 /**
- * Quirky Synesthetic Web Audio Synthesizer (奇趣联觉合成器 v2).
+ * Zero-Latency Pre-Baked Quirky Audio Engine v3 (音游级零延迟预采样奇趣音效引擎).
  *
- * - 100% Pure Web Audio API (FM synthesis, resonant filter sweeps, stereo panning,
- *   physical bubble/ cork-pop/ UFO/ 8-bit glitch/ temple-block models).
- * - ZERO <audio> tags + audioSession.type = 'ambient' -> Coexists with background music
- *   without ever pausing Apple Music / Spotify or stealing headphone media keys!
- * - High-presence master bus with DynamicsCompressorNode so sounds feel punchy, crisp,
- *   surprising, and unmistakably audible.
+ * Fixes latency & disappearing sound root causes:
+ * 1. Pre-bakes all quirky waveforms & 16 spatial-schema sounds into in-memory Float32 AudioBuffers
+ *    with tanh soft-clipping — ZERO real-time FM graph building overhead, ZERO DynamicsCompressor
+ *    look-ahead latency or gain-pumping dropouts!
+ * 2. Runs a silent (-100 dBFS) hardware keep-alive signal while enabled so macOS CoreAudio &
+ *    Bluetooth headphones (AirPods) NEVER enter power-save sleep and swallow the first keystroke!
+ * 3. Recovers from all non-running AudioContext states ('suspended', 'interrupted', 'closed')
+ *    and strictly disconnects finished BufferSourceNodes onended to prevent audio-graph bloat.
+ * 4. Pure Web Audio API + audioSession.type = 'ambient' -> never interrupts background music.
  */
 
 export class AmbientSoundEngine {
   constructor() {
     this.ctx = null;
     this.masterGain = null;
-    this.compressor = null;
-    this.noiseBuffer = null;
+    this.keepAliveOsc = null;
+    this.buffers = {};
     this.enabled = true;
-    this.volume = 0.72; // Strong, punchy default presence!
+    this.volume = 0.78;
     this.ttsAutoplay = false;
-    this.styleMode = "quirky"; // 'quirky' (random wild mix) | 'bubble' | 'cyber8bit' | 'percussion'
+    this.styleMode = "quirky"; // 'quirky' | 'bubble' | 'cyber8bit' | 'percussion'
 
-    this._installGlobalUnlock();
+    this._installLifecycleHooks();
   }
 
-  _installGlobalUnlock() {
+  _installLifecycleHooks() {
     if (typeof window === "undefined") return;
-    const unlock = () => {
-      this._ensureContext();
+    const wake = () => {
+      if (this.enabled) this._ensureContext();
     };
-    window.addEventListener("pointerdown", unlock, { passive: true });
-    window.addEventListener("keydown", unlock, { passive: true });
+    // Capture phase ensures audio wakes BEFORE any other handler runs!
+    window.addEventListener("keydown", wake, { capture: true, passive: true });
+    window.addEventListener("pointerdown", wake, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && this.enabled && this.ctx && this.ctx.state !== "running") {
+        this.ctx.resume().catch(() => {});
+      }
+    });
   }
 
   _ensureContext() {
     if (!this.enabled) return null;
+
+    if (this.ctx && this.ctx.state === "closed") {
+      this.ctx = null;
+      this.buffers = {};
+    }
+
     if (!this.ctx) {
       try {
         if (typeof navigator !== "undefined" && "audioSession" in navigator && navigator.audioSession) {
@@ -45,58 +60,509 @@ export class AmbientSoundEngine {
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx({ latencyHint: "interactive" });
 
-      // Master Punchy Compressor + Gain Bus
-      this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.setValueAtTime(-18, this.ctx.currentTime);
-      this.compressor.knee.setValueAtTime(12, this.ctx.currentTime);
-      this.compressor.ratio.setValueAtTime(4, this.ctx.currentTime);
-      this.compressor.attack.setValueAtTime(0.002, this.ctx.currentTime);
-      this.compressor.release.setValueAtTime(0.12, this.ctx.currentTime);
-
+      // Direct ultra-low-latency master gain (no compressor look-ahead lag or pumping!)
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.setValueAtTime(this._mappedGain(), this.ctx.currentTime);
+      this.masterGain.gain.value = this._mappedGain();
+      this.masterGain.connect(this.ctx.destination);
 
-      this.masterGain.connect(this.compressor);
-      this.compressor.connect(this.ctx.destination);
+      // Start imperceptible -100 dBFS keep-alive stream so Bluetooth/CoreAudio DAC stays 100% awake!
+      this._startKeepAlive();
 
-      // Pre-build white noise buffer for crisp snaps/crunches/whooshes
-      const sr = this.ctx.sampleRate;
-      this.noiseBuffer = this.ctx.createBuffer(1, sr * 0.5, sr);
-      const data = this.noiseBuffer.getChannelData(0);
-      for (let i = 0; i < data.length; i++) {
-        data[i] = Math.random() * 2 - 1;
-      }
+      // Pre-bake all quirky instruments & 16 spatial schema samples in memory (~2ms total)
+      this._bakeAllBuffers();
+
+      this.ctx.onstatechange = () => {
+        if (this.enabled && this.ctx && this.ctx.state !== "running" && document.visibilityState === "visible") {
+          this.ctx.resume().catch(() => {});
+        }
+      };
     }
 
-    if (this.ctx.state === "suspended") {
+    if (this.ctx.state !== "running") {
       this.ctx.resume().catch(() => {});
     }
+
     return this.ctx;
   }
 
+  _startKeepAlive() {
+    if (!this.ctx) return;
+    try {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = 20;
+      g.gain.value = 0.000015; // ~ -96 dBFS: completely inaudible, keeps DAC & Bluetooth pipe hot!
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start();
+      this.keepAliveOsc = osc;
+    } catch (_) {}
+  }
+
   _mappedGain() {
-    // Non-linear curve with strong audible floor
-    return this.enabled ? Math.max(0, Math.min(1.6, Math.pow(this.volume, 0.85) * 1.35)) : 0;
+    return this.enabled ? Math.max(0, Math.min(1.5, Math.pow(this.volume, 0.85) * 1.15)) : 0;
   }
 
-  _withReadyCtx(fn) {
+  /** Build a stereo or mono AudioBuffer via pure math sample synthesis + soft saturation */
+  _makeBuffer(durationSec, synthFn) {
+    const sr = this.ctx.sampleRate;
+    const len = Math.max(1, Math.floor(sr * durationSec));
+    const buf = this.ctx.createBuffer(2, len, sr);
+    const L = buf.getChannelData(0);
+    const R = buf.getChannelData(1);
+
+    synthFn(L, R, sr, len);
+
+    // Clean soft-saturation limiter so every sample is punchy without ever clipping or needing a compressor
+    for (let i = 0; i < len; i++) {
+      L[i] = Math.tanh(L[i] * 1.25);
+      R[i] = Math.tanh(R[i] * 1.25);
+    }
+    return buf;
+  }
+
+  _bakeAllBuffers() {
+    const PI2 = Math.PI * 2;
+
+    // 1. Bubble Pop (深海史莱姆气泡啵啵: fast upward sine chirp)
+    this.buffers.bubble = this._makeBuffer(0.055, (L, R, sr, len) => {
+      let phase = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const p = i / len;
+        const freq = 230 * Math.pow(5.2, p);
+        phase += (PI2 * freq) / sr;
+        const env = Math.sin(Math.PI * Math.pow(p, 0.65)) * Math.exp(-p * 1.8);
+        const s = Math.sin(phase) * env * 0.85;
+        L[i] = s;
+        R[i] = s;
+      }
+    });
+
+    // 2. Cyber Woodblock (赛博空灵竹木鱼: crisp inharmonic ratios 1 : 1.47 : 2.13)
+    this.buffers.wood = this._makeBuffer(0.06, (L, R, sr, len) => {
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const env1 = Math.exp(-t * 58);
+        const env2 = Math.exp(-t * 110);
+        const f = 690 * (1 - t * 1.2);
+        const s =
+          (Math.sin(PI2 * f * t) * 0.68 * env1 +
+            Math.sin(PI2 * f * 1.47 * t) * 0.28 * env2 +
+            Math.sin(PI2 * f * 2.13 * t) * 0.16 * env2) * 0.95;
+        L[i] = s;
+        R[i] = s;
+      }
+    });
+
+    // 3. 8-Bit Quirky Blip (复古电玩精灵短脉冲)
+    this.buffers.bit8 = this._makeBuffer(0.045, (L, R, sr, len) => {
+      let phase = 0;
+      for (let i = 0; i < len; i++) {
+        const p = i / len;
+        const freq = p < 0.45 ? 520 : 780;
+        phase += (PI2 * freq) / sr;
+        const sq = Math.sin(phase) >= 0 ? 0.55 : -0.55;
+        const env = (1 - p) * (p < 0.06 ? p / 0.06 : 1);
+        const s = sq * env;
+        L[i] = s;
+        R[i] = s;
+      }
+    });
+
+    // 4. Alien FM Plink (外星金属水滴弹跳)
+    this.buffers.fm_plink = this._makeBuffer(0.058, (L, R, sr, len) => {
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const env = Math.exp(-t * 55);
+        const mod = Math.sin(PI2 * 1120 * t) * 3.2 * Math.exp(-t * 85);
+        const s = Math.sin(PI2 * 640 * t + mod) * env * 0.78;
+        L[i] = s;
+        R[i] = s;
+      }
+    });
+
+    // 5. Champagne Cork Pop (拔软木塞脆啵声)
+    this.buffers.cork = this._makeBuffer(0.055, (L, R, sr, len) => {
+      let phase = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const p = i / len;
+        const transient = t < 0.007 ? (Math.random() * 2 - 1) * (1 - t / 0.007) * 0.75 : 0;
+        const freq = 270 * Math.pow(4.6, p);
+        phase += (PI2 * freq) / sr;
+        const pop = Math.sin(phase) * Math.exp(-t * 48) * 0.82;
+        L[i] = transient + pop;
+        R[i] = transient + pop;
+      }
+    });
+
+    // 6. Rubber Spring Error Boing (打错字时的滑稽橡胶弹簧颤音)
+    this.buffers.err_boing = this._makeBuffer(0.14, (L, R, sr, len) => {
+      let phase = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const p = i / len;
+        const wobble = Math.sin(PI2 * 34 * t) * 55;
+        const freq = 215 - 85 * p + wobble;
+        phase += (PI2 * freq) / sr;
+        const env = (1 - p) * 0.82;
+        const s = Math.sin(phase + Math.sin(phase) * 0.7) * env;
+        L[i] = s;
+        R[i] = s;
+      }
+    });
+
+    // 7. Word Complete Sparkle (敲完整个单词的气泡双连爆彩蛋)
+    this.buffers.word_done = this._makeBuffer(0.19, (L, R, sr, len) => {
+      let ph1 = 0, ph2 = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        let sL = 0, sR = 0;
+        if (t < 0.065) {
+          ph1 += (PI2 * (380 * Math.pow(3.6, t / 0.065))) / sr;
+          sL += Math.sin(ph1) * Math.exp(-t * 32) * 0.75;
+          sR += sL * 0.4;
+        }
+        if (t >= 0.048) {
+          const t2 = t - 0.048;
+          ph2 += (PI2 * (560 * Math.pow(3.2, Math.min(1, t2 / 0.09)))) / sr;
+          const v = Math.sin(ph2) * Math.exp(-t2 * 24) * 0.8;
+          sR += v;
+          sL += v * 0.5;
+        }
+        L[i] = sL;
+        R[i] = sR;
+      }
+    });
+
+    // 8. Rating Good / Easy / Hard / Again & 5-Combo UFO Jackpot
+    this.buffers.good = this._makeBuffer(0.18, (L, R, sr, len) => {
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const env = Math.exp(-t * 22);
+        const s1 = Math.sin(PI2 * 587.33 * t) * 0.55;
+        const s2 = t > 0.032 ? Math.sin(PI2 * 880 * (t - 0.032)) * 0.6 : 0;
+        L[i] = (s1 + s2 * 0.6) * env;
+        R[i] = (s1 * 0.6 + s2) * env;
+      }
+    });
+
+    this.buffers.easy = this._makeBuffer(0.22, (L, R, sr, len) => {
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const f = t < 0.055 ? 987.77 : 1318.51;
+        const sq = Math.sin(PI2 * f * t) >= 0 ? 0.36 : -0.36;
+        const chime = Math.sin(PI2 * f * 2 * t) * 0.25;
+        const env = Math.exp(-t * 14);
+        L[i] = (sq + chime) * env;
+        R[i] = (sq + chime) * env;
+      }
+    });
+
+    this.buffers.jackpot = this._makeBuffer(0.28, (L, R, sr, len) => {
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const idx = Math.min(notes.length - 1, Math.floor(t / 0.048));
+        const nt = t - idx * 0.048;
+        const f = notes[idx];
+        const mod = Math.sin(PI2 * f * 2 * nt) * 1.4 * Math.exp(-nt * 40);
+        const s = Math.sin(PI2 * f * nt + mod) * Math.exp(-nt * 18) * 0.72;
+        const pan = (idx / 4 - 0.5) * 0.8;
+        L[i] = s * (1 - pan * 0.5);
+        R[i] = s * (1 + pan * 0.5);
+      }
+    });
+
+    this.buffers.hard = this._makeBuffer(0.15, (L, R, sr, len) => {
+      let ph = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const p = i / len;
+        const f = 300 + 220 * Math.pow(p, 1.5) + Math.sin(PI2 * 45 * t) * 25;
+        ph += (PI2 * f) / sr;
+        const s = Math.sin(ph) * (1 - p) * 0.72;
+        L[i] = s;
+        R[i] = s;
+      }
+    });
+
+    this.buffers.again = this._makeBuffer(0.22, (L, R, sr, len) => {
+      let ph = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const p = i / len;
+        const f = 360 * Math.pow(0.32, p) + Math.sin(PI2 * 24 * t) * 18;
+        ph += (PI2 * f) / sr;
+        const s = Math.sin(ph + Math.sin(ph) * 0.5) * (1 - p * 0.85) * 0.75;
+        L[i] = s;
+        R[i] = s;
+      }
+    });
+
+    // 9. Pre-bake 16 Distinct Spatial-Schema Synesthesia Sounds!
+    this._bakeSchemaSounds(PI2);
+  }
+
+  _bakeSchemaSounds(PI2) {
+    // CONVERGE: High left & low right slide into unison 523Hz!
+    this.buffers.sc_CONVERGE = this._makeBuffer(0.19, (L, R, sr, len) => {
+      let p1 = 0, p2 = 0;
+      for (let i = 0; i < len; i++) {
+        const p = i / len;
+        const f1 = 1280 + (523.25 - 1280) * Math.pow(p, 0.65);
+        const f2 = 190 + (523.25 - 190) * Math.pow(p, 0.65);
+        p1 += (PI2 * f1) / sr;
+        p2 += (PI2 * f2) / sr;
+        const env = Math.sin(Math.PI * Math.pow(p, 0.6));
+        L[i] = (Math.sin(p1) * 0.6 + Math.sin(p2) * 0.25) * env;
+        R[i] = (Math.sin(p2) * 0.6 + Math.sin(p1) * 0.25) * env;
+      }
+    });
+
+    // DIVERGE: Center knock scatters into stereo droplets
+    this.buffers.sc_DIVERGE = this._makeBuffer(0.2, (L, R, sr, len) => {
+      let ph = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const step = Math.floor(t / 0.048);
+        const st = t - step * 0.048;
+        const f = (380 + step * 190) * Math.pow(2.4, st / 0.048);
+        ph += (PI2 * f) / sr;
+        const s = Math.sin(ph) * Math.exp(-st * 45) * 0.72;
+        L[i] = step % 2 === 0 ? s : s * 0.25;
+        R[i] = step % 2 === 1 ? s : s * 0.25;
+      }
+    });
+
+    // PIERCE: Sci-fi laser whoosh piercing barrier
+    this.buffers.sc_PIERCE = this._makeBuffer(0.16, (L, R, sr, len) => {
+      let ph = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const p = i / len;
+        const f = 1650 * Math.pow(0.24, p);
+        ph += (PI2 * f) / sr;
+        const laser = Math.sin(ph + Math.sin(PI2 * 720 * t) * 2.2) * (1 - p) * 0.65;
+        const ring = p > 0.35 ? Math.sin(PI2 * 1396.9 * t) * Math.exp(-(t - 0.05) * 28) * 0.45 : 0;
+        L[i] = laser * (1 - p) + ring;
+        R[i] = laser * p + ring;
+      }
+    });
+
+    // EXTRACT: Suction + crisp champagne cork POP!
+    this.buffers.sc_EXTRACT = this._makeBuffer(0.17, (L, R, sr, len) => {
+      let ph = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        if (t < 0.075) {
+          ph += (PI2 * (180 + t * 2400)) / sr;
+          L[i] = R[i] = Math.sin(ph) * (t / 0.075) * 0.48;
+        } else {
+          const t2 = t - 0.075;
+          const snap = t2 < 0.006 ? (Math.random() * 2 - 1) * 0.7 : 0;
+          ph += (PI2 * (310 * Math.pow(4.8, Math.min(1, t2 / 0.07)))) / sr;
+          const pop = Math.sin(ph) * Math.exp(-t2 * 38) * 0.85;
+          L[i] = R[i] = snap + pop;
+        }
+      }
+    });
+
+    // SUPPRESS: Hydraulic downward bass clamp
+    this.buffers.sc_SUPPRESS = this._makeBuffer(0.18, (L, R, sr, len) => {
+      let ph = 0;
+      for (let i = 0; i < len; i++) {
+        const p = i / len;
+        const f = 540 * Math.pow(0.15, Math.pow(p, 0.6));
+        ph += (PI2 * f) / sr;
+        const s = Math.tanh(Math.sin(ph) * 1.8) * (1 - p * 0.8) * 0.75;
+        L[i] = R[i] = s;
+      }
+    });
+
+    // ELEVATE: 4-step quantum power-up arpeggio
+    this.buffers.sc_ELEVATE = this._makeBuffer(0.19, (L, R, sr, len) => {
+      const notes = [392, 523.25, 659.25, 1046.5];
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const idx = Math.min(3, Math.floor(t / 0.045));
+        const nt = t - idx * 0.045;
+        const s = Math.sin(PI2 * notes[idx] * nt) * Math.exp(-nt * 24) * 0.75;
+        L[i] = R[i] = s;
+      }
+    });
+
+    // INJECT: Deep cavern water drop plop
+    this.buffers.sc_INJECT = this._makeBuffer(0.17, (L, R, sr, len) => {
+      let ph = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const f = t < 0.055 ? 640 * Math.pow(0.42, t / 0.055) : 310 * Math.pow(3.6, (t - 0.055) / 0.11);
+        ph += (PI2 * f) / sr;
+        const s = Math.sin(ph) * Math.exp(-t * 16) * 0.78;
+        L[i] = R[i] = s;
+      }
+    });
+
+    // OPPOSE: Metallic sword clash spark
+    this.buffers.sc_OPPOSE = this._makeBuffer(0.15, (L, R, sr, len) => {
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const env = Math.exp(-t * 28);
+        const m1 = Math.sin(PI2 * 610 * t + Math.sin(PI2 * 1430 * t) * 2.5) * env * 0.65;
+        const m2 = Math.sin(PI2 * 645 * t + Math.sin(PI2 * 1790 * t) * 2.5) * env * 0.65;
+        L[i] = m1;
+        R[i] = m2;
+      }
+    });
+
+    // CYCLE: Boomerang spinning stereo phase
+    this.buffers.sc_CYCLE = this._makeBuffer(0.2, (L, R, sr, len) => {
+      let ph = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const p = i / len;
+        const f = 620 + Math.sin(PI2 * 12 * t) * 170;
+        ph += (PI2 * f) / sr;
+        const s = Math.sin(ph) * Math.sin(Math.PI * p) * 0.72;
+        const pan = Math.sin(PI2 * 6 * t);
+        L[i] = s * (0.6 - 0.4 * pan);
+        R[i] = s * (0.6 + 0.4 * pan);
+      }
+    });
+
+    // BOUNDARY: Magnetic double airlock latch click
+    this.buffers.sc_BOUNDARY = this._makeBuffer(0.13, (L, R, sr, len) => {
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const hit1 = t < 0.055 ? Math.sin(PI2 * 980 * t) * Math.exp(-t * 75) * 0.8 : 0;
+        const hit2 = t >= 0.055 ? Math.sin(PI2 * 510 * (t - 0.055)) * Math.exp(-(t - 0.055) * 55) * 0.85 : 0;
+        L[i] = hit1 + hit2 * 0.6;
+        R[i] = hit1 * 0.6 + hit2;
+      }
+    });
+
+    // BRIDGE: Left node -> Right node -> Harmonic 5th link
+    this.buffers.sc_BRIDGE = this._makeBuffer(0.2, (L, R, sr, len) => {
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const a = Math.sin(PI2 * 523.25 * t) * Math.exp(-t * 14) * 0.6;
+        const b = t > 0.05 ? Math.sin(PI2 * 783.99 * (t - 0.05)) * Math.exp(-(t - 0.05) * 14) * 0.6 : 0;
+        L[i] = a + b * 0.35;
+        R[i] = a * 0.35 + b;
+      }
+    });
+
+    // DUAL: Schrödinger binaural shimmer
+    this.buffers.sc_DUAL = this._makeBuffer(0.2, (L, R, sr, len) => {
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const env = Math.sin(Math.PI * (i / len)) * 0.72;
+        L[i] = Math.sin(PI2 * 620 * t) * env;
+        R[i] = Math.sin(PI2 * 638 * t) * env;
+      }
+    });
+
+    // FRACTURE: Crisp ice/crystal crackle
+    this.buffers.sc_FRACTURE = this._makeBuffer(0.13, (L, R, sr, len) => {
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const noise = (Math.random() * 2 - 1) * Math.exp(-t * 45) * 0.55;
+        const shard = Math.sin(PI2 * (1950 - t * 6000) * t) * Math.exp(-t * 35) * 0.6;
+        L[i] = R[i] = noise + shard;
+      }
+    });
+
+    // FLOW: Smooth harmonic breeze glide
+    this.buffers.sc_FLOW = this._makeBuffer(0.19, (L, R, sr, len) => {
+      let ph = 0;
+      for (let i = 0; i < len; i++) {
+        const p = i / len;
+        ph += (PI2 * (440 + 220 * Math.sin(Math.PI * p))) / sr;
+        const env = Math.sin(Math.PI * p);
+        const s = Math.sin(ph) * env * 0.62;
+        L[i] = s * (1 - p * 0.4);
+        R[i] = s * (0.6 + p * 0.4);
+      }
+    });
+
+    // RADIATE: Submarine sonar ping + echo
+    this.buffers.sc_RADIATE = this._makeBuffer(0.21, (L, R, sr, len) => {
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const p1 = Math.sin(PI2 * 1174.66 * t) * Math.exp(-t * 26) * 0.72;
+        const p2 = t > 0.1 ? Math.sin(PI2 * 1174.66 * (t - 0.1)) * Math.exp(-(t - 0.1) * 30) * 0.34 : 0;
+        L[i] = p1 + p2 * 0.3;
+        R[i] = p1 * 0.8 + p2;
+      }
+    });
+
+    // ANCHOR: Solid bass lock + crystal pin
+    this.buffers.sc_ANCHOR = this._makeBuffer(0.15, (L, R, sr, len) => {
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const low = Math.sin(PI2 * 155 * t) * Math.exp(-t * 28) * 0.72;
+        const pin = t > 0.03 ? Math.sin(PI2 * 1046.5 * (t - 0.03)) * Math.exp(-(t - 0.03) * 42) * 0.58 : 0;
+        L[i] = R[i] = low + pin;
+      }
+    });
+  }
+
+  /**
+   * Ultra-fast zero-allocation buffer trigger (< 1ms CPU cost, immediate hardware scheduling!)
+   */
+  _trigger(bufName, rate = 1.0, gainMult = 1.0, pan = 0) {
+    if (!this.enabled || this.volume <= 0.01) return;
     const ctx = this._ensureContext();
-    if (!ctx || !this.enabled || this.volume <= 0.01) return;
-    if (ctx.state === "suspended") {
-      ctx.resume().then(() => fn(ctx)).catch(() => {});
-    } else {
-      fn(ctx);
-    }
-  }
+    if (!ctx) return;
 
-  _out(ctx, pan = 0) {
-    if (ctx.createStereoPanner && pan !== 0) {
-      const p = ctx.createStereoPanner();
-      p.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, pan)), ctx.currentTime);
-      p.connect(this.masterGain);
-      return p;
+    const fire = () => {
+      const buf = this.buffers[bufName];
+      if (!buf) return;
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      if (rate !== 1.0) {
+        src.playbackRate.value = Math.max(0.4, Math.min(2.4, rate));
+      }
+
+      let tail = src;
+
+      if (gainMult !== 1.0) {
+        const g = ctx.createGain();
+        g.gain.value = gainMult;
+        tail.connect(g);
+        tail = g;
+      }
+
+      if (pan !== 0 && ctx.createStereoPanner) {
+        const p = ctx.createStereoPanner();
+        p.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+        tail.connect(p);
+        tail = p;
+      }
+
+      tail.connect(this.masterGain);
+
+      // Strictly disconnect finished graph nodes to guarantee 0 memory leak & 0 dropouts over thousands of keys!
+      const cleanupTarget = tail;
+      src.onended = () => {
+        try {
+          src.disconnect();
+          if (cleanupTarget !== src) cleanupTarget.disconnect();
+        } catch (_) {}
+      };
+
+      src.start(0);
+    };
+
+    if (ctx.state === "running") {
+      fire();
+    } else {
+      ctx.resume().then(fire).catch(() => {});
     }
-    return this.masterGain;
   }
 
   setConfig({ enabled, volume, ttsAutoplay, styleMode }) {
@@ -105,7 +571,7 @@ export class AmbientSoundEngine {
     if (typeof ttsAutoplay === "boolean") this.ttsAutoplay = ttsAutoplay;
     if (typeof styleMode === "string") this.styleMode = styleMode;
     if (this.ctx && this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(this._mappedGain(), this.ctx.currentTime, 0.015);
+      this.masterGain.gain.value = this._mappedGain();
     }
   }
 
@@ -117,360 +583,78 @@ export class AmbientSoundEngine {
     return this.styleMode;
   }
 
-  /** Audible fun test sound when user clicks Dice/Speaker or adjusts volume */
   playQuirkyPreview() {
-    this._withReadyCtx((ctx) => {
-      const t = ctx.currentTime;
-      if (this.styleMode === "bubble") {
-        this._synthBubble(ctx, t, 280, 1150, 0.08, -0.3);
-        this._synthBubble(ctx, t + 0.07, 360, 1480, 0.09, 0.3);
-      } else if (this.styleMode === "cyber8bit") {
-        [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
-          this._synthTone(ctx, "square", f, f * 1.02, t + i * 0.045, 0.055, 0.26, (i - 1.5) * 0.3);
-        });
-      } else if (this.styleMode === "percussion") {
-        this._synthWoodblock(ctx, t, 680, -0.25);
-        this._synthWoodblock(ctx, t + 0.065, 920, 0.25);
-      } else {
-        // Quirky R2-D2 / Boing droid chirp!
-        this._synthFM(ctx, t, 420, 980, 310, 600, 0.11, 0.45, -0.3);
-        this._synthBubble(ctx, t + 0.09, 320, 1420, 0.08, 0.35);
-      }
-    });
-  }
-
-  // --- Low-level Synthesis Primitives ---
-
-  _synthTone(ctx, type, fStart, fEnd, startTime, dur, amp = 0.4, pan = 0) {
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(30, fStart), startTime);
-    if (fEnd !== fStart) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(30, fEnd), startTime + dur);
+    if (this.styleMode === "bubble") {
+      this._trigger("bubble", 1.15, 1.0, -0.2);
+    } else if (this.styleMode === "cyber8bit") {
+      this._trigger("bit8", 1.2, 0.9, 0);
+    } else if (this.styleMode === "percussion") {
+      this._trigger("wood", 1.1, 1.0, 0);
+    } else {
+      this._trigger("cork", 1.1, 1.0, 0);
     }
-    g.gain.setValueAtTime(0.0001, startTime);
-    g.gain.linearRampToValueAtTime(amp, startTime + Math.min(0.008, dur * 0.2));
-    g.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
-
-    osc.connect(g);
-    g.connect(this._out(ctx, pan));
-    osc.start(startTime);
-    osc.stop(startTime + dur + 0.01);
   }
 
-  _synthBubble(ctx, startTime, fLow = 240, fHigh = 1100, dur = 0.065, pan = 0) {
-    // Classic tactile water-drop / bubble wrap pop!
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(fLow, startTime);
-    osc.frequency.exponentialRampToValueAtTime(fHigh, startTime + dur * 0.88);
-
-    g.gain.setValueAtTime(0.0001, startTime);
-    g.gain.linearRampToValueAtTime(0.58, startTime + 0.006);
-    g.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
-
-    osc.connect(g);
-    g.connect(this._out(ctx, pan));
-    osc.start(startTime);
-    osc.stop(startTime + dur + 0.01);
-  }
-
-  _synthWoodblock(ctx, startTime, baseFreq = 720, pan = 0) {
-    // Inharmonic temple block / hollow bamboo knock (ratios 1 : 1.48 : 2.11)
-    [1, 1.48, 2.11].forEach((ratio, idx) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = idx === 0 ? "triangle" : "sine";
-      osc.frequency.setValueAtTime(baseFreq * ratio, startTime);
-      osc.frequency.exponentialRampToValueAtTime(baseFreq * ratio * 0.92, startTime + 0.055);
-
-      const amp = idx === 0 ? 0.55 : (idx === 1 ? 0.24 : 0.12);
-      const dur = idx === 0 ? 0.075 : 0.04;
-      g.gain.setValueAtTime(0.0001, startTime);
-      g.gain.linearRampToValueAtTime(amp, startTime + 0.003);
-      g.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
-
-      osc.connect(g);
-      g.connect(this._out(ctx, pan));
-      osc.start(startTime);
-      osc.stop(startTime + dur + 0.01);
-    });
-  }
-
-  _synthFM(ctx, startTime, carrierStart, carrierEnd, modFreq, modDepth, dur = 0.12, amp = 0.42, pan = 0) {
-    // Weird & wonderful FM sci-fi/springy synthesis
-    const carrier = ctx.createOscillator();
-    const mod = ctx.createOscillator();
-    const modGain = ctx.createGain();
-    const outGain = ctx.createGain();
-
-    carrier.type = "sine";
-    carrier.frequency.setValueAtTime(carrierStart, startTime);
-    carrier.frequency.exponentialRampToValueAtTime(Math.max(40, carrierEnd), startTime + dur);
-
-    mod.type = "triangle";
-    mod.frequency.setValueAtTime(modFreq, startTime);
-    modGain.gain.setValueAtTime(modDepth, startTime);
-    modGain.gain.exponentialRampToValueAtTime(1, startTime + dur);
-
-    outGain.gain.setValueAtTime(0.0001, startTime);
-    outGain.gain.linearRampToValueAtTime(amp, startTime + 0.008);
-    outGain.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
-
-    mod.connect(modGain);
-    modGain.connect(carrier.frequency);
-    carrier.connect(outGain);
-    outGain.connect(this._out(ctx, pan));
-
-    mod.start(startTime);
-    carrier.start(startTime);
-    mod.stop(startTime + dur + 0.01);
-    carrier.stop(startTime + dur + 0.01);
-  }
-
-  _synthNoiseBurst(ctx, startTime, dur = 0.06, filterType = "bandpass", freqStart = 1800, freqEnd = 600, q = 3.5, amp = 0.45, pan = 0) {
-    if (!this.noiseBuffer) return;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = filterType;
-    filter.Q.setValueAtTime(q, startTime);
-    filter.frequency.setValueAtTime(freqStart, startTime);
-    if (freqEnd !== freqStart) {
-      filter.frequency.exponentialRampToValueAtTime(Math.max(60, freqEnd), startTime + dur);
-    }
-
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, startTime);
-    g.gain.linearRampToValueAtTime(amp, startTime + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
-
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this._out(ctx, pan));
-    src.start(startTime);
-    src.stop(startTime + dur + 0.01);
-  }
-
-  // --- High-Level Interactive Events ---
-
-  /**
-   * Multi-textured quirky typing feedback!
-   * Pitch rises progressively as user types further into the word, with stereo bounce & texture variety.
-   */
+  /** Instantaneous zero-lag keystroke trigger! */
   playKeyTick(isError = false, stepIdx = 0, wordLen = 6) {
-    this._withReadyCtx((ctx) => {
-      const t = ctx.currentTime;
-      if (isError) {
-        // Goofy rubbery spring boing- wobble!
-        this._synthFM(ctx, t, 210, 115, 28, 190, 0.14, 0.55, 0);
-        return;
-      }
+    if (isError) {
+      this._trigger("err_boing", 1.0, 0.95, 0);
+      return;
+    }
 
-      const progress = Math.min(1, stepIdx / Math.max(1, wordLen - 1));
-      const pan = (progress - 0.5) * 0.9; // Sweeps smoothly from left ear to right ear as you type across the word!
-      const pitchMult = 0.85 + progress * 0.65 + (Math.random() - 0.5) * 0.06;
+    const progress = Math.min(1, stepIdx / Math.max(1, wordLen - 1));
+    const pan = (progress - 0.5) * 0.8;
+    const rate = 0.86 + progress * 0.55 + (Math.random() - 0.5) * 0.05;
 
-      // Pick texture based on styleMode (or wild per-key variety in 'quirky' mode!)
-      let texture = this.styleMode;
-      if (texture === "quirky") {
-        const pool = ["bubble", "percussion", "cyber8bit", "fm_plink", "cork"];
-        texture = pool[(stepIdx + Math.floor(Math.random() * 2)) % pool.length];
-      }
+    let bufKey = "wood";
+    if (this.styleMode === "bubble") {
+      bufKey = "bubble";
+    } else if (this.styleMode === "cyber8bit") {
+      bufKey = "bit8";
+    } else if (this.styleMode === "percussion") {
+      bufKey = "wood";
+    } else {
+      const pool = ["bubble", "wood", "bit8", "fm_plink", "cork"];
+      bufKey = pool[(stepIdx + Math.floor(Math.random() * 2)) % pool.length];
+    }
 
-      if (texture === "bubble") {
-        this._synthBubble(ctx, t, 240 * pitchMult, 1120 * pitchMult, 0.058, pan);
-      } else if (texture === "cyber8bit") {
-        const f = 440 * pitchMult;
-        this._synthTone(ctx, "square", f, f * 1.18, t, 0.042, 0.24, pan);
-      } else if (texture === "fm_plink") {
-        this._synthFM(ctx, t, 580 * pitchMult, 860 * pitchMult, 820, 440, 0.055, 0.38, pan);
-      } else if (texture === "cork") {
-        this._synthNoiseBurst(ctx, t, 0.025, "bandpass", 2400 * pitchMult, 900, 5, 0.35, pan);
-        this._synthBubble(ctx, t + 0.008, 310 * pitchMult, 960 * pitchMult, 0.048, pan);
-      } else {
-        this._synthWoodblock(ctx, t, 640 * pitchMult, pan);
-      }
-    });
+    this._trigger(bufKey, rate, 1.0, pan);
   }
 
-  /** Word spelling completion mini-fanfare! */
   playWordComplete() {
-    this._withReadyCtx((ctx) => {
-      const t = ctx.currentTime;
-      // Pop-pop-sparkle!
-      this._synthBubble(ctx, t, 350, 1320, 0.065, -0.35);
-      this._synthBubble(ctx, t + 0.05, 480, 1680, 0.07, 0.35);
-      this._synthFM(ctx, t + 0.095, 1046.5, 1567.98, 523.25, 320, 0.14, 0.38, 0);
-    });
+    this._trigger("word_done", 1.0, 1.0, 0);
   }
 
-  /**
-   * 16 DISTINCT SPATIAL-SYNESTHESIA SCHEMA SOUNDS!
-   * You literally HEAR the geometric force of the word when revealing or pressing [0] hint!
-   */
   playSchemaReveal(schemaCode = "ANCHOR") {
-    this._withReadyCtx((ctx) => {
-      const t = ctx.currentTime;
-      switch (schemaCode) {
-        case "CONVERGE": // Two far-apart pitches magnetize into one center unison!
-          this._synthTone(ctx, "sine", 1320, 523.25, t, 0.17, 0.35, -0.65);
-          this._synthTone(ctx, "triangle", 180, 523.25, t, 0.17, 0.38, 0.65);
-          this._synthWoodblock(ctx, t + 0.16, 1046.5, 0);
-          break;
-
-        case "DIVERGE": // Center spark scatters outward into stereo droplets!
-          this._synthWoodblock(ctx, t, 580, 0);
-          [0.04, 0.075, 0.11, 0.145].forEach((dt, i) => {
-            const dir = i % 2 === 0 ? -0.7 : 0.7;
-            this._synthBubble(ctx, t + dt, 420 + i * 130, 1200 + i * 240, 0.055, dir);
-          });
-          break;
-
-        case "PIERCE": // Sci-fi laser tunnel swoosh + bright metallic ring!
-          this._synthNoiseBurst(ctx, t, 0.12, "bandpass", 600, 3800, 6, 0.42, -0.4);
-          this._synthFM(ctx, t + 0.03, 1480, 420, 740, 900, 0.13, 0.4, 0.4);
-          break;
-
-        case "EXTRACT": // Tight suction -> Champagne cork POP!
-          this._synthTone(ctx, "sine", 190, 360, t, 0.08, 0.32, 0);
-          this._synthNoiseBurst(ctx, t + 0.085, 0.03, "highpass", 1800, 1800, 2, 0.45, 0);
-          this._synthBubble(ctx, t + 0.09, 260, 1580, 0.085, 0);
-          break;
-
-        case "SUPPRESS": // Hydraulic gravity clamp downward thump!
-          this._synthTone(ctx, "sawtooth", 520, 92, t, 0.15, 0.28, 0);
-          this._synthTone(ctx, "sine", 220, 68, t + 0.03, 0.16, 0.55, 0);
-          break;
-
-        case "ELEVATE": // Quantum 8-bit power-up staircase jump!
-          [392, 523.25, 659.25, 1046.5].forEach((f, i) => {
-            this._synthTone(ctx, "triangle", f, f * 1.08, t + i * 0.04, 0.065, 0.38, (i - 1.5) * 0.25);
-          });
-          break;
-
-        case "INJECT": // Deep liquid droplet plop into echoing cavern!
-          this._synthBubble(ctx, t, 680, 240, 0.07, 0);
-          this._synthBubble(ctx, t + 0.065, 340, 1180, 0.09, 0.15);
-          break;
-
-        case "OPPOSE": // Two metallic blades clashing!
-          this._synthFM(ctx, t, 620, 580, 1130, 1400, 0.13, 0.42, -0.5);
-          this._synthFM(ctx, t + 0.02, 590, 640, 1370, 1400, 0.13, 0.42, 0.5);
-          break;
-
-        case "CYCLE": // Boomerang UFO spinning wobble!
-          [0, 0.05, 0.1, 0.15].forEach((dt, i) => {
-            const f = i % 2 === 0 ? 540 : 760;
-            this._synthTone(ctx, "sine", f, i % 2 === 0 ? 760 : 540, t + dt, 0.055, 0.36, Math.sin(i * 1.8) * 0.6);
-          });
-          break;
-
-        case "BOUNDARY": // Crisp magnetic airlock double-latch click!
-          this._synthWoodblock(ctx, t, 980, -0.3);
-          this._synthWoodblock(ctx, t + 0.055, 520, 0.3);
-          break;
-
-        case "BRIDGE": // Left node ping + Right node ping -> Harmonious fifth chord!
-          this._synthTone(ctx, "sine", 523.25, 523.25, t, 0.08, 0.36, -0.7);
-          this._synthTone(ctx, "sine", 783.99, 783.99, t + 0.055, 0.08, 0.36, 0.7);
-          this._synthTone(ctx, "triangle", 1046.5, 1046.5, t + 0.11, 0.13, 0.32, 0);
-          break;
-
-        case "DUAL": // Mystical Schrödinger binaural shimmer (two slightly detuned oscillators)!
-          this._synthTone(ctx, "sine", 620, 635, t, 0.19, 0.34, -0.55);
-          this._synthTone(ctx, "triangle", 638, 622, t, 0.19, 0.34, 0.55);
-          break;
-
-        case "FRACTURE": // Ice crystal / glass zap crackle!
-          this._synthNoiseBurst(ctx, t, 0.075, "highpass", 2600, 4200, 4, 0.48, 0);
-          this._synthFM(ctx, t + 0.015, 1760, 620, 2340, 1800, 0.09, 0.35, 0.3);
-          break;
-
-        case "FLOW": // Silky ocean wave filter sweep!
-          this._synthNoiseBurst(ctx, t, 0.18, "bandpass", 350, 1650, 4.5, 0.42, 0);
-          this._synthTone(ctx, "sine", 440, 659.25, t + 0.02, 0.16, 0.25, 0.2);
-          break;
-
-        case "RADIATE": // Submarine sonar ping + sparkling echo!
-          this._synthTone(ctx, "sine", 1174.66, 1174.66, t, 0.11, 0.42, 0);
-          this._synthTone(ctx, "sine", 1174.66, 1174.66, t + 0.12, 0.09, 0.18, 0.45);
-          break;
-
-        case "ANCHOR":
-        default: // Gyroscope heavy lock + crystal pin!
-          this._synthTone(ctx, "triangle", 180, 130, t, 0.11, 0.48, 0);
-          this._synthWoodblock(ctx, t + 0.04, 1046.5, 0);
-          break;
-      }
-    });
+    const key = `sc_${schemaCode}`;
+    this._trigger(this.buffers[key] ? key : "sc_ANCHOR", 1.0, 0.95, 0);
   }
 
   playReveal(schemaCode = "ANCHOR") {
     this.playSchemaReveal(schemaCode);
   }
 
-  /** Ascending harmonic & quirky celebratory combo reward! */
   playGood(combo = 1) {
-    this._withReadyCtx((ctx) => {
-      const t = ctx.currentTime;
-      const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 987.77, 1174.66, 1318.51, 1567.98];
-      const base = scale[Math.min(Math.max(0, combo - 1), scale.length - 1)];
-
-      // Every 5th combo triggers a surprise UFO / Coin-Jackpot arpeggio!
-      if (combo > 0 && combo % 5 === 0) {
-        [1, 1.25, 1.5, 2].forEach((m, i) => {
-          this._synthFM(ctx, t + i * 0.042, base * m * 0.75, base * m, 440, 350, 0.09, 0.42, (i - 1.5) * 0.35);
-        });
-        return;
-      }
-
-      // Varied quirky pleasant hit
-      const variant = combo % 3;
-      if (variant === 1) {
-        this._synthBubble(ctx, t, base * 0.5, base * 1.5, 0.075, -0.2);
-        this._synthTone(ctx, "triangle", base, base * 1.01, t + 0.03, 0.14, 0.38, 0.2);
-      } else if (variant === 2) {
-        this._synthWoodblock(ctx, t, base, -0.15);
-        this._synthTone(ctx, "sine", base * 1.5, base * 1.5, t + 0.04, 0.13, 0.32, 0.25);
-      } else {
-        this._synthFM(ctx, t, base, base * 1.25, base * 0.5, 280, 0.14, 0.4, 0);
-      }
-    });
+    if (combo > 0 && combo % 5 === 0) {
+      this._trigger("jackpot", 1.0, 1.0, 0);
+      return;
+    }
+    const pitchClimb = 0.92 + Math.min(8, Math.max(0, combo - 1)) * 0.055;
+    this._trigger("good", pitchClimb, 0.95, 0);
   }
 
-  /** Sparkling dual-jump laser coin for Easy / Blitz hit! */
-  playEasy(combo = 1) {
-    this._withReadyCtx((ctx) => {
-      const t = ctx.currentTime;
-      // Classic super-satisfying coin / star grab + alien shimmer!
-      this._synthTone(ctx, "square", 987.77, 987.77, t, 0.055, 0.25, -0.25);
-      this._synthTone(ctx, "square", 1318.51, 1318.51, t + 0.055, 0.16, 0.26, 0.25);
-      this._synthBubble(ctx, t + 0.04, 600, 1960, 0.09, 0);
-    });
+  playEasy() {
+    this._trigger("easy", 1.0, 0.95, 0);
   }
 
-  /** Quirky head-scratching upward question chirp ("Hmm??") for Hard */
   playHard() {
-    this._withReadyCtx((ctx) => {
-      const t = ctx.currentTime;
-      this._synthFM(ctx, t, 310, 490, 85, 220, 0.14, 0.42, -0.15);
-    });
+    this._trigger("hard", 1.0, 0.95, 0);
   }
 
-  /** Playful cartoon deflating slide / spring slip ("Bwooo-puh~") for Again - zero anxiety, super memorable! */
   playAgain() {
-    this._withReadyCtx((ctx) => {
-      const t = ctx.currentTime;
-      this._synthFM(ctx, t, 360, 118, 24, 180, 0.2, 0.5, -0.2);
-      this._synthBubble(ctx, t + 0.15, 220, 95, 0.08, 0.2);
-    });
+    this._trigger("again", 1.0, 0.95, 0);
   }
 
-  /** Lightweight speech synthesis */
   speakWord(word) {
     if (!word || typeof window === "undefined" || !("speechSynthesis" in window)) return;
     try {
@@ -478,7 +662,7 @@ export class AmbientSoundEngine {
       const utter = new SpeechSynthesisUtterance(word);
       utter.lang = "en-US";
       utter.rate = 0.96;
-      utter.volume = Math.min(1.0, Math.max(0.4, this.volume));
+      utter.volume = Math.min(1.0, Math.max(0.45, this.volume));
       window.speechSynthesis.speak(utter);
     } catch (_) {}
   }

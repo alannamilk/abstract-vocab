@@ -184,15 +184,14 @@ function handleTraceLetter(charLower) {
     advanceAutoSkipChars(targetWord);
 
     if (state.typedIndex >= targetWord.length) {
-      // Completed full word tracing!
+      // Fire zero-latency completion audio FIRST before any DOM layout work!
+      sound.playWordComplete();
       state.traceCycles += 1;
       renderWordChars(targetWord);
-      sound.playWordComplete();
       spawnSpark(`✦ 拼写点亮 ×${state.traceCycles}`, "#38bdf8", "wordTraceBox");
       if (!state.revealed) {
         revealCard(true);
       }
-      // Reset cursor after brief highlight so user sees full word lit for 380ms, then can re-trace again if desired
       const cardId = state.currentCard.id;
       setTimeout(() => {
         if (state.currentCard && state.currentCard.id === cardId && state.typedIndex >= targetWord.length) {
@@ -201,13 +200,15 @@ function handleTraceLetter(charLower) {
         }
       }, 420);
     } else {
+      // Fire zero-latency keystroke audio FIRST before DOM update!
       sound.playKeyTick(false, stepNow, targetWord.length);
       renderWordChars(targetWord);
     }
   } else {
+    // Fire error boing FIRST before DOM update!
+    sound.playKeyTick(true, state.typedIndex, targetWord.length);
     state.typedError = true;
     renderWordChars(targetWord);
-    sound.playKeyTick(true, state.typedIndex, targetWord.length);
   }
 }
 
@@ -484,6 +485,7 @@ function populateBlueprintDetails(card) {
 
 function revealCard(silent = false) {
   if (!state.currentCard || state.revealed) return;
+  if (!silent) sound.playSchemaReveal(state.currentCard.schema_code);
   clearTimeout(state.hesitationTimer);
   state.revealed = true;
 
@@ -497,8 +499,6 @@ function revealCard(silent = false) {
   $("rightBlueprint").style.display = "flex";
   $("revealBtn").style.display = "none";
   $("ratingGrid").style.display = "grid";
-
-  if (!silent) sound.playSchemaReveal(state.currentCard.schema_code);
 }
 
 function handleBlitzChoice(choiceIdx) {
